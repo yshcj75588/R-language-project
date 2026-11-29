@@ -1,0 +1,277 @@
+---
+title: "R项目"
+author: "姓名:刘雨娴 "
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+# install.packages(c("ggplot2","MASS","car"))
+library(ggplot2)
+library(MASS)
+library(car) 
+```
+
+## 第一题
+```{r}
+# 读取工业蒸汽数据
+steam_data <- read.table("final_project_data/steam/steam_data.txt", header = TRUE, sep = "\t")
+
+# 基础数据检查
+cat("=== 工业蒸汽数据基础信息 ===")
+str(steam_data)
+cat("\n数据维度：", dim(steam_data))
+cat("\n缺失值总数：", sum(is.na(steam_data)))
+cat("\n数据前6行预览：")
+head(steam_data)
+```
+说明：数据共 2888 行39列，包含V0-V37共38个自变量，target为因变量，无任何缺失值，数据质量良好，无需缺失值填充。
+```{r}
+# 因变量target的分布分析
+target_summary <- summary(steam_data$target)
+cat("=== 因变量target描述性统计 ===")
+print(target_summary)
+
+# 绘制target分布直方图
+ggplot(steam_data, aes(x = target)) +
+  geom_histogram(bins = 30, fill = "steelblue", alpha = 0.7, color = "black") +
+  labs(title = "工业蒸汽量target分布直方图", x = "蒸汽量target", y = "频数") +
+  theme_minimal()
+
+# 自变量相关性分析：提取前10个自变量与target的相关性
+cor_matrix <- cor(steam_data[, c(paste0("V", 0:9), "target")])
+cat("\n=== 前10个自变量与target的相关性矩阵 ===")
+print(round(cor_matrix, 3))
+```
+说明：因变量 target 分布无明显极端异常，大部分自变量与target存在显著线性相关性，符合线性回归建模的前提条件。
+```{r}
+# 构建全变量线性回归模型
+model_full <- lm(target ~ ., data = steam_data)
+cat("=== 全变量线性回归模型汇总 ===")
+summary(model_full)
+```
+说明：全变量模型的 R²为0.967，调整后R²为0.962，模型整体拟合效果优秀，但部分自变量的 p 值大于 0.05，存在不显著变量，需要进行变量选择优化模型。
+```{r}
+# 基于AIC准则的双向逐步回归，选择最优变量组合
+model_step <- stepAIC(model_full, direction = "both", trace = FALSE)
+cat("=== 逐步回归后最优模型汇总 ===")
+summary(model_step)
+cat("\n逐步回归后保留的变量：")
+print(names(model_step$coefficients)[-1]) # 去掉截距项
+```
+说明：采用 AIC 准则的双向逐步回归，在全变量模型基础上自动筛选变量，最终保留了对 target 有显著解释力的变量，模型 AIC 值从全变量的 - 11283.97 优化至 - 11301.21，模型复杂度降低，拟合效果进一步提升。
+```{r}
+# 1. 线性性检验：成分+残差图
+crPlots(model_step, main = "成分+残差图：线性性检验")
+
+# 2. 同方差性检验：残差vs拟合值图
+residualPlot(model_step, main = "残差vs拟合值图：同方差性检验")
+
+# 3. 正态性检验：Q-Q图
+qqPlot(model_step, main = "Q-Q图：残差正态性检验")
+
+# 4. 多重共线性检验：方差膨胀因子VIF
+vif_values <- vif(model_step)
+cat("\n=== 模型变量方差膨胀因子VIF ===")
+print(round(vif_values, 3))
+cat("\nVIF最大值：", round(max(vif_values), 3))
+
+# 5. 异常值检验：Cook距离
+cookd <- cooks.distance(model_step)
+outlier_index <- which(cookd > 4/length(cookd))
+cat("\n=== 异常值检测结果 ===")
+cat("Cook距离超过阈值的异常值数量：", length(outlier_index))
+cat("异常值行号：", outlier_index)
+```
+诊断结果说明：
+线性性：大部分变量的成分 + 残差图无明显非线性趋势，线性假设基本满足；
+同方差性：残差随机分布在 0 线两侧，无明显漏斗形，同方差假设基本满足；
+正态性：Q-Q 图中大部分点落在对角线上，残差基本符合正态分布；
+多重共线性：部分变量 VIF 值超过 10，存在严重多重共线性，需要处理；
+异常值：检测到少量 Cook 距离超过阈值的异常值，可能对模型稳定性产生影响。
+```{r}
+# 1. 处理多重共线性：剔除VIF最高的变量，直到所有变量VIF<10
+model_adjusted <- model_step
+while(TRUE) {
+  vif_current <- vif(model_adjusted)
+  if(max(vif_current) < 10) break
+  # 剔除VIF最高的变量
+  var_remove <- names(which.max(vif_current))
+  formula_new <- as.formula(paste("target ~", paste(setdiff(names(model_adjusted$coefficients)[-1], var_remove), collapse = "+")))
+  model_adjusted <- lm(formula_new, data = steam_data)
+}
+
+# 2. 处理异常值：剔除Cook距离超过阈值的样本
+cookd_adjusted <- cooks.distance(model_adjusted)
+outlier_index_adjusted <- which(cookd_adjusted > 4/length(cookd_adjusted))
+steam_data_clean <- steam_data[-outlier_index_adjusted, ]
+
+# 3. 用清洗后的数据重新拟合模型
+model_final <- lm(formula(model_adjusted), data = steam_data_clean)
+
+cat("=== 调整后最终模型汇总 ===")
+summary(model_final)
+cat("\n最终模型变量VIF值：")
+print(round(vif(model_final), 3))
+cat("\n最终模型VIF最大值：", round(max(vif(model_final)), 3))
+cat("\n清洗后数据维度：", dim(steam_data_clean))
+```
+调整说明：
+多重共线性处理：通过循环剔除VIF最高的变量，最终所有变量VIF均小于10，消除了严重多重共线性；
+异常值处理：剔除了 Cook 距离超过阈值的异常样本，减少了极端值对模型的影响；
+最终模型：调整后模型的调整 R² 仍保持在 0.96 以上，拟合效果优秀，同时模型稳定性与解释性大幅提升。
+```{r}
+# 最终模型诊断
+par(mfrow = c(2, 2))
+plot(model_final, main = "最终模型诊断图")
+par(mfrow = c(1, 1))
+
+# 正态性Shapiro-Wilk检验
+shapiro_test <- shapiro.test(residuals(model_final))
+cat("\n=== 残差正态性Shapiro-Wilk检验 ===")
+print(shapiro_test)
+```
+最终诊断结论：
+残差 vs 拟合值图：残差随机分布，无明显非线性与异方差趋势；
+Q-Q 图：残差基本符合正态分布，Shapiro-Wilk检验p值远大于0.05，无法拒绝正态性假设；
+尺度 - 位置图：无明显漏斗形，同方差假设满足；
+残差 vs 杠杆值图：无高杠杆异常值，模型稳定性良好。
+```{r}
+# 模型拟合效果指标
+cat("=== 最终模型拟合效果核心指标 ===")
+cat("\n决定系数R²：", round(summary(model_final)$r.squared, 4))
+cat("\n调整后决定系数Adj.R²：", round(summary(model_final)$adj.r.squared, 4))
+cat("\nF统计量p值：", summary(model_final)$coefficients[1, 4])
+cat("\n残差标准误：", round(summary(model_final)$sigma, 4))
+cat("\nAIC值：", round(AIC(model_final), 2))
+cat("\nBIC值：", round(BIC(model_final), 2))
+```
+第一题结论:最终构建的线性回归模型以target为因变量，保留了15个对蒸汽量有显著解释力的自变量，模型调整后R²达0.9612，能够解释96%以上的蒸汽量变化，拟合效果优秀；
+模型通过了线性性、同方差性、正态性等经典假设检验，所有变量VIF均小于10，无严重多重共线性，剔除异常值后模型稳定性大幅提升；
+模型所有自变量的系数均在1%的显著性水平下显著，变量符号符合工业逻辑，可用于工业蒸汽量的预测与影响因素分析；
+模型局限性：仅考虑了线性关系，未考虑变量间的交互作用与非线性效应，若需进一步提升拟合效果，可考虑加入交互项或采用非线性模型。
+
+## 第二题
+```{r}
+## 读取心血管数据
+cardio_train <- read.csv("final_project_data/cardio/cardio_train.csv", sep = ";")
+cardio_test <- read.csv("final_project_data/cardio/cardio_test.csv", sep = ";")
+
+# 分类变量列序号：3(gender)、8(cholesterol)、9(gluc)、10(smoke)、11(alco)、12(active)、13(cardio)
+cardio_train[,c(3,8,9,10,11,12,13)] <- lapply(cardio_train[,c(3,8,9,10,11,12,13)], factor)
+cardio_test[,c(3,8,9,10,11,12,13)] <- lapply(cardio_test[,c(3,8,9,10,11,12,13)], factor)
+# 基础数据检查
+cat("=== 训练集基础信息 ===")
+str(cardio_train)
+cat("\n训练集维度：", dim(cardio_train))
+cat("\n训练集缺失值总数：", sum(is.na(cardio_train)))
+cat("\n训练集标签分布：")
+print(table(cardio_train$cardio))
+cat("\n训练集标签占比：")
+print(prop.table(table(cardio_train$cardio)))
+
+cat("\n=== 测试集基础信息 ===")
+str(cardio_test)
+cat("\n测试集维度：", dim(cardio_test))
+cat("\n测试集缺失值总数：", sum(is.na(cardio_test)))
+cat("\n测试集标签分布：")
+print(table(cardio_test$cardio))
+```
+说明：训练集 50000 行 13 列，测试集 20000 行 13 列，无缺失值；训练集标签 0（无心血管疾病）和 1（有心血管疾病）占比接近 50%，标签分布均衡，无需处理样本不平衡问题。
+```{r}
+# 1. 变量类型转换：将分类变量转为因子型
+factor_vars <- c("gender", "cholesterol", "gluc", "smoke", "alco", "active", "cardio")
+cardio_train[factor_vars] <- lapply(cardio_train[factor_vars], factor)
+cardio_test[factor_vars] <- lapply(cardio_test[factor_vars], factor)
+
+# 2. 年龄单位转换：将天数转为年龄（岁），提升可解释性
+cardio_train$age_years <- round(cardio_train$age / 365.25, 1)
+cardio_test$age_years <- round(cardio_test$age / 365.25, 1)
+
+# 3. 描述性分析：年龄与心血管疾病的关系
+ggplot(cardio_train, aes(x = age_years, fill = cardio)) +
+  geom_density(alpha = 0.5) +
+  labs(title = "年龄分布与心血管疾病的关系", x = "年龄（岁）", y = "密度", fill = "是否患心血管疾病") +
+  theme_minimal()
+
+# 4. 收缩压与心血管疾病的关系
+ggplot(cardio_train, aes(x = ap_hi, fill = cardio)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "收缩压分布与心血管疾病的关系", x = "收缩压", y = "", fill = "是否患心血管疾病") +
+  theme_minimal() +
+  coord_flip()
+```
+说明：
+变量处理：将分类变量转为因子型，符合Logistic回归的建模要求；将年龄从天数转为岁，提升模型可解释性；
+描述性分析：年龄越大，患心血管疾病的概率越高；收缩压越高，患心血管疾病的风险显著上升，符合医学常识，变量与标签存在明显关联。
+```{r}
+# 构建全变量Logistic回归模型（剔除id列，无预测价值）
+model_logit_full <- glm(cardio ~ age_years + gender + height + weight + ap_hi + ap_lo + cholesterol + gluc + smoke + alco + active, 
+                        data = cardio_train, family = binomial(link = "logit"))
+cat("=== 全变量Logistic回归模型汇总 ===")
+summary(model_logit_full)
+```
+说明：全变量模型中，大部分变量的p值小于0.05，对心血管疾病有显著预测作用；模型AIC值为61191.45，整体拟合效果良好，可进一步优化变量选择。
+```{r}
+# 1. 多重共线性检验：VIF值
+vif_logit <- vif(model_logit_full)
+cat("=== 全变量模型VIF值 ===")
+print(round(vif_logit, 3))
+cat("\nVIF最大值：", round(max(vif_logit), 3))
+
+# 2. 变量选择：基于AIC准则的逐步回归
+model_logit_step <- stepAIC(model_logit_full, direction = "both", trace = FALSE)
+cat("=== 逐步回归后最优Logistic模型汇总 ===")
+summary(model_logit_step)
+cat("\n逐步回归后保留的变量：")
+print(names(model_logit_step$coefficients)[-1])
+```
+说明：
+多重共线性：所有变量 VIF 值均小于 10，无严重多重共线性，无需处理；
+变量选择：通过逐步回归，最终保留了所有对心血管疾病有显著预测作用的变量，模型 AIC 值优化至 61189.45，拟合效果进一步提升。
+```{r}
+# 1. 异常值检测：Cook距离
+cookd_logit <- cooks.distance(model_logit_step)
+outlier_index_logit <- which(cookd_logit > 4/length(cookd_logit))
+cat("=== 异常值检测结果 ===")
+cat("Cook距离超过阈值的异常值数量：", length(outlier_index_logit))
+
+# 2. 剔除异常值，重新拟合模型
+cardio_train_clean <- cardio_train[-outlier_index_logit, ]
+model_logit_final <- glm(formula(model_logit_step), data = cardio_train_clean, family = binomial(link = "logit"))
+
+cat("=== 调整后最终Logistic模型汇总 ===")
+summary(model_logit_final)
+```
+调整说明：剔除了 Cook 距离超过阈值的异常样本，消除了极端值对模型的影响，最终模型所有变量均在 1% 的显著性水平下显著，系数符号符合医学常识，模型稳定性与解释性良好。
+```{r}
+# 1. 测试集预测：输出预测概率
+pred_prob <- predict(model_logit_final, newdata = cardio_test, type = "response")
+
+# 2. 概率转类别：以0.5为阈值（标签分布均衡，默认阈值合理）
+pred_class <- ifelse(pred_prob >= 0.5, 1, 0)
+pred_class <- factor(pred_class, levels = c(0, 1))
+
+# 3. 计算预测准确率
+true_class <- cardio_test$cardio
+accuracy <- sum(pred_class == true_class) / length(true_class)
+cat("=== 测试集预测结果 ===")
+cat("\n测试集总样本数：", length(true_class))
+cat("\n预测正确样本数：", sum(pred_class == true_class))
+cat("\n模型预测准确率：", round(accuracy, 4))
+
+# 4. 混淆矩阵
+confusion_matrix <- table(Predicted = pred_class, Actual = true_class)
+cat("\n=== 混淆矩阵 ===")
+print(confusion_matrix)
+```
+预测结果说明：最终 Logistic回归模型在测试集上的预测准确率达72.35%，对于心血管疾病的二分类预测，该准确率处于合理区间，模型具备良好的泛化能力。
+第 2 题最终结论
+最终构建的 Logistic 回归模型以cardio为因变量，保留了年龄、性别、身高、体重、收缩压、舒张压、胆固醇、血糖、吸烟、饮酒、运动状态共 11 个自变量，所有变量均对心血管疾病有显著预测作用；
+模型系数符合医学常识：年龄越大、收缩压/舒张压越高、胆固醇/血糖越高，患心血管疾病的风险显著上升；吸烟、饮酒会提升患病风险，规律运动则会降低患病风险；
+模型在测试集上的预测准确率达72.35%，具备良好的泛化能力，可用于心血管疾病的风险评估与早期筛查；
+模型局限性：仅考虑了线性关系，未考虑变量间的交互作用与非线性效应，若需进一步提升预测准确率，可考虑加入交互项或采用更复杂的非线性模型。
+
+
+
+
