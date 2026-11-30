@@ -1,6 +1,6 @@
 ---
 title: "R项目"
-author: "姓名:刘雨娴 "
+author: "姓名:学生 "
 output: html_document
 ---
 
